@@ -1,0 +1,385 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Favicon Snake</title>
+  <link id="favicon" rel="icon" href="data:image/png;base64,iVBORw0KGgo=" />
+  <style>
+    :root{
+      --bg:#000;
+      --fg:#00ff66;
+      --fg-dim: rgba(0,255,102,.82);
+      --fg-faint: rgba(0,255,102,.65);
+    }
+
+    html, body { height: 100%; }
+    body{
+      background: var(--bg);
+      color: var(--fg);
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      margin: 24px;
+    }
+
+    .wrap { max-width: 520px; }
+
+    h1{
+      margin: 0 0 10px 0;
+      font-weight: 700;
+      letter-spacing: .4px;
+    }
+
+    .hint{
+      line-height: 1.6;
+      color: var(--fg-dim);
+      margin-bottom: 8px;
+    }
+
+    .panel{
+      display: grid;
+      grid-template-columns: 1fr 1fr 1fr;
+      gap: 10px;
+      width: 240px;
+      margin: 18px 0;
+    }
+
+    button{
+      padding: 12px 10px;
+      font-size: 18px;
+      border-radius: 12px;
+      border: 1px solid var(--fg);
+      background: transparent;
+      color: var(--fg);
+      cursor: pointer;
+      user-select: none;
+      box-shadow: 0 0 0 rgba(0,0,0,0);
+      transition: transform .03s ease, box-shadow .12s ease;
+    }
+
+    button:hover{
+      box-shadow: 0 0 16px rgba(0,255,102,.18);
+    }
+
+    button:active{
+      transform: translateY(1px);
+      box-shadow: 0 0 22px rgba(0,255,102,.22);
+    }
+
+    button:focus-visible{
+      outline: 2px solid var(--fg);
+      outline-offset: 2px;
+    }
+
+    .center{
+      display:flex;
+      gap:12px;
+      align-items:center;
+      flex-wrap:wrap;
+      margin-top: 6px;
+    }
+
+    .stats{
+      font-variant-numeric: tabular-nums;
+      color: var(--fg-dim);
+    }
+
+    .stats b{
+      color: var(--fg);
+    }
+
+    /* 余計な白が出ないように */
+    ::selection{
+      background: rgba(0,255,102,.25);
+      color: var(--fg);
+    }
+  </style>
+</head>
+
+<body>
+<div class="wrap">
+  <h1>Favicon Snake</h1>
+  <div class="hint">
+    ファビコンがゲーム画面です。<br/>
+    ボタン / 矢印キー / <b>WASD</b> で操作できます。<br/>
+  </div>
+
+  <div class="panel" aria-label="direction buttons">
+    <div></div>
+    <button id="btnUp">▲</button>
+    <div></div>
+    <button id="btnLeft">◀</button>
+    <button id="btnPause">⏸ / ▶</button>
+    <button id="btnRight">▶</button>
+    <div></div>
+    <button id="btnDown">▼</button>
+    <div></div>
+  </div>
+
+  <div class="center">
+    <button id="btnRestart">↻ Restart</button>
+    <div class="stats">
+      Score: <b id="score">0</b>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  const GRID = 16;
+  const CELL = 2;
+  const PAD  = 2;
+  const CANVAS_SIZE = GRID * CELL + PAD * 2;
+  const TICK_MS = 110;
+
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = CANVAS_SIZE;
+  const ctx = canvas.getContext("2d");
+
+  function ensureFaviconLink() {
+    let link = document.getElementById("favicon");
+    if (!link) {
+      link = document.createElement("link");
+      link.id = "favicon";
+      link.rel = "icon";
+      document.head.appendChild(link);
+    }
+    return link;
+  }
+  const faviconLink = ensureFaviconLink();
+
+  function setFaviconFromCanvas() {
+    const url = canvas.toDataURL("image/png");
+    faviconLink.href = url;
+
+    let shortcut = document.getElementById("favicon-shortcut");
+    if (!shortcut) {
+      shortcut = document.createElement("link");
+      shortcut.id = "favicon-shortcut";
+      shortcut.rel = "shortcut icon";
+      document.head.appendChild(shortcut);
+    }
+    shortcut.href = url;
+  }
+
+  // ======== SFX ========
+  let audioCtx = null;
+
+  function ensureAudio() {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === "suspended") audioCtx.resume();
+  }
+
+  function tone({t0, freq, dur, type="sawtooth", gain=0.2, detune=0}) {
+    const o = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    o.type = type;
+    o.frequency.setValueAtTime(freq, t0);
+    o.detune.setValueAtTime(detune, t0);
+
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(gain, t0 + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+
+    o.connect(g).connect(audioCtx.destination);
+    o.start(t0);
+    o.stop(t0 + dur + 0.02);
+  }
+
+  function noiseBurst({t0, dur=0.25, gain=0.15}) {
+    const bufferSize = Math.floor(audioCtx.sampleRate * dur);
+    const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / bufferSize);
+
+    const src = audioCtx.createBufferSource();
+    src.buffer = buffer;
+
+    const g = audioCtx.createGain();
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(gain, t0 + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+
+    const biquad = audioCtx.createBiquadFilter();
+    biquad.type = "lowpass";
+    biquad.frequency.setValueAtTime(900, t0);
+
+    src.connect(biquad).connect(g).connect(audioCtx.destination);
+    src.start(t0);
+    src.stop(t0 + dur + 0.02);
+  }
+
+  function playEatSfx() {
+    if (!audioCtx) return;
+    const t0 = audioCtx.currentTime + 0.01;
+    const notes = [523.25, 659.25, 783.99, 1046.5];
+    notes.forEach((f, i) => {
+      tone({ t0: t0 + i*0.03, freq: f, dur: 0.18, type:"triangle", gain: 0.12 });
+      tone({ t0: t0 + i*0.03, freq: f*2, dur: 0.12, type:"sine", gain: 0.05 });
+    });
+    tone({ t0: t0 + 0.12, freq: 1760, dur: 0.12, type:"sine", gain: 0.07 });
+  }
+
+  function playGameOverSfx() {
+    if (!audioCtx) return;
+    const t0 = audioCtx.currentTime + 0.01;
+    tone({ t0, freq: 196.0, dur: 0.45, type:"sawtooth", gain: 0.18, detune: -8 });
+    tone({ t0, freq: 233.1, dur: 0.45, type:"sawtooth", gain: 0.16, detune:  6 });
+    tone({ t0, freq: 277.2, dur: 0.45, type:"square",   gain: 0.10, detune:  0 });
+    tone({ t0: t0 + 0.10, freq: 880, dur: 0.40, type:"sine", gain: 0.08 });
+    noiseBurst({ t0: t0 + 0.12, dur: 0.28, gain: 0.22 });
+    tone({ t0: t0 + 0.22, freq: 73.42, dur: 0.55, type:"triangle", gain: 0.20 });
+  }
+
+  // ======== Game state ========
+  let snake, dir, nextDir, food, score, paused;
+
+  function randEmptyCell() {
+    while (true) {
+      const x = (Math.random() * GRID) | 0;
+      const y = (Math.random() * GRID) | 0;
+      const hit = snake.some(p => p.x === x && p.y === y);
+      if (!hit) return { x, y };
+    }
+  }
+
+  function reset() {
+    snake = [{ x: 8, y: 8 }, { x: 7, y: 8 }, { x: 6, y: 8 }];
+    dir = { x: 1, y: 0 };
+    nextDir = { x: 1, y: 0 };
+    food = randEmptyCell();
+    score = 0;
+    paused = false;
+    document.getElementById("score").textContent = String(score);
+    draw(false);
+  }
+
+  function isOpposite(a, b) { return a.x === -b.x && a.y === -b.y; }
+  function setDir(d) { if (!isOpposite(d, dir)) nextDir = d; }
+
+  function step() {
+    if (paused) return;
+
+    dir = nextDir;
+    const head = snake[0];
+
+    // Wall warp
+    const nx = (head.x + dir.x + GRID) % GRID;
+    const ny = (head.y + dir.y + GRID) % GRID;
+
+    const hitsSelf = snake.some((p, i) => i !== snake.length - 1 && p.x === nx && p.y === ny);
+    if (hitsSelf) { gameOver(); return; }
+
+    snake.unshift({ x: nx, y: ny });
+
+    if (nx === food.x && ny === food.y) {
+      score += 1;
+      document.getElementById("score").textContent = String(score);
+      food = randEmptyCell();
+      playEatSfx();
+    } else {
+      snake.pop();
+    }
+
+    draw(false);
+  }
+
+  function gameOver() {
+    paused = true;
+    playGameOverSfx();
+    flashX(7);
+  }
+
+  function flashX(times) {
+    let t = 0;
+    const iv = setInterval(() => {
+      t++;
+      draw(t % 2 === 1);
+      if (t >= times * 2) clearInterval(iv);
+    }, 120);
+  }
+
+  function draw(overlayX = false) {
+    ctx.clearRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
+
+    ctx.globalAlpha = 0.12;
+    ctx.fillStyle = "#fff";
+    for (let y = 0; y < GRID; y++) {
+      for (let x = 0; x < GRID; x++) {
+        if ((x + y) % 2 === 0) ctx.fillRect(PAD + x * CELL, PAD + y * CELL, CELL, CELL);
+      }
+    }
+    ctx.globalAlpha = 1;
+
+    ctx.fillStyle = "#ff3b30";
+    ctx.fillRect(PAD + food.x * CELL, PAD + food.y * CELL, CELL, CELL);
+
+    for (let i = 0; i < snake.length; i++) {
+      ctx.fillStyle = (i === 0) ? "#34c759" : "#30d158";
+      const p = snake[i];
+      ctx.fillRect(PAD + p.x * CELL, PAD + p.y * CELL, CELL, CELL);
+    }
+
+    if (overlayX) {
+      ctx.globalAlpha = 0.9;
+      ctx.fillStyle = "#fff";
+      for (let i = 0; i < GRID; i++) {
+        ctx.fillRect(PAD + i * CELL, PAD + i * CELL, CELL, CELL);
+        ctx.fillRect(PAD + (GRID - 1 - i) * CELL, PAD + i * CELL, CELL, CELL);
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    setFaviconFromCanvas();
+  }
+
+  // ======== UI ========
+  const upBtn = document.getElementById("btnUp");
+  const downBtn = document.getElementById("btnDown");
+  const leftBtn = document.getElementById("btnLeft");
+  const rightBtn = document.getElementById("btnRight");
+  const pauseBtn = document.getElementById("btnPause");
+  const restartBtn = document.getElementById("btnRestart");
+
+  function userGesture() { ensureAudio(); }
+
+  [upBtn, downBtn, leftBtn, rightBtn, pauseBtn, restartBtn].forEach(b => {
+    b.addEventListener("pointerdown", userGesture);
+  });
+  window.addEventListener("keydown", userGesture, { once: true });
+
+  upBtn.addEventListener("click", () => setDir({x:0,y:-1}));
+  downBtn.addEventListener("click", () => setDir({x:0,y: 1}));
+  leftBtn.addEventListener("click", () => setDir({x:-1,y:0}));
+  rightBtn.addEventListener("click", () => setDir({x: 1,y:0}));
+
+  pauseBtn.addEventListener("click", () => { paused = !paused; draw(false); });
+  restartBtn.addEventListener("click", () => reset());
+
+  // ★ 矢印 + WASD
+  window.addEventListener("keydown", (e) => {
+    const k = e.key;
+
+    if (k === "ArrowUp")    { setDir({x:0,y:-1}); e.preventDefault(); return; }
+    if (k === "ArrowDown")  { setDir({x:0,y: 1}); e.preventDefault(); return; }
+    if (k === "ArrowLeft")  { setDir({x:-1,y:0}); e.preventDefault(); return; }
+    if (k === "ArrowRight") { setDir({x: 1,y:0}); e.preventDefault(); return; }
+
+    if (k === "w" || k === "W") { setDir({x:0,y:-1}); e.preventDefault(); return; }
+    if (k === "s" || k === "S") { setDir({x:0,y: 1}); e.preventDefault(); return; }
+    if (k === "a" || k === "A") { setDir({x:-1,y:0}); e.preventDefault(); return; }
+    if (k === "d" || k === "D") { setDir({x: 1,y:0}); e.preventDefault(); return; }
+
+    if (k === " " || k === "Enter") { paused = !paused; draw(false); e.preventDefault(); return; }
+    if (k === "r" || k === "R") { reset(); e.preventDefault(); return; }
+  });
+
+  document.addEventListener("touchstart", () => {}, {passive:true});
+
+  reset();
+  setInterval(step, TICK_MS);
+})();
+</script>
+</body>
+</html>
